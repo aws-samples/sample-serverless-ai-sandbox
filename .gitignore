@@ -65,3 +65,6 @@ lessons-pipeline/
 
 # Product-knowledge extraction pipeline
 knowledge-pipeline/
+
+# Throughput harness output (bench/README.md): run records, not source
+bench-runs/
