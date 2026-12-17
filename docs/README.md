@@ -48,6 +48,12 @@
 | [Cost Model](cost-model.md) | Per-component pricing breakdown and monthly estimates. |
 | [Cost Allocation](cost-allocation.md) | Per-tenant cost attribution with AWS tags. |
 
+## Performance
+
+| Document | Description |
+|----------|-------------|
+| [Session Throughput Harness](../bench/README.md) | Measure sessions per second against a deployment — arrival shapes, phase breakdown, how to read the summary. |
+
 ## Migration
 
 | Document | Description |
