@@ -1,14 +1,16 @@
-> **⚠️ SECURITY — read this first.**
-> The control plane uses the `custom:tenantId` claim as the **tenant isolation boundary** (and
-> `custom:egress_policy` as the egress policy group). These claims must be set **only by
-> administrators**, never by end users. An earlier version of this guide created a user pool whose
-> `custom:tenantId` / `custom:egress_policy` attributes were **user-writable** and left **self
-> sign-up enabled** — letting any user (including a self-registered outsider) place themselves in
-> another tenant. If you deployed multi-tenant with a Cognito authorizer from an earlier version of
-> this guide, you are likely affected: restrict the app client's write attributes
-> (`--write-attributes email`), disable self sign-up (`AllowAdminCreateUserOnly=true`), and audit
-> users' `custom:tenantId` values. See this repository's Security Advisory. (Guide hardening and a
-> control-plane fix that resolves tenant from admin-controlled Cognito groups are in progress.)
+> **⚠️ SECURITY (fixed December 2026, PR #33).**
+> Under a Cognito JWT authorizer the control plane resolves the tenant and egress policy group from
+> **admin-controlled Cognito groups** — `tenant:<id>` and `egress:<group>` (the `cognito:groups`
+> claim), which a user cannot self-assign. The user-writable `custom:tenantId` / `custom:egress_policy`
+> claims are **ignored** unless you set `TRUST_JWT_TENANT_CLAIM=true` (safe only when your IdP stamps
+> them from a trusted, admin-only source). Follow this guide as written: assign tenants via groups,
+> keep self sign-up disabled (`AllowAdminCreateUserOnly=true`), and restrict the app client's write
+> attributes (`--write-attributes email`).
+>
+> **If you deployed a multi-tenant Cognito setup from a commit before PR #33, you were affected** —
+> earlier versions trusted the user-writable `custom:tenantId` claim, so a user could place
+> themselves in another tenant. Update the control plane, move tenant/egress assignment to Cognito
+> groups, and audit existing users. See this repository's Security Advisory.
 
 
 # Cognito Integration Guide
