@@ -34,10 +34,12 @@ for native JWT validation, user management, federation, and MFA.
 
 ```bash
 # Basic (tenant isolation only):
+# AllowAdminCreateUserOnly=true disables self sign-up: only admins create users and set tenantId.
 aws cognito-idp create-user-pool \
   --pool-name sandbox-users \
   --schema Name=tenantId,AttributeDataType=String,Mutable=true \
   --auto-verified-attributes email \
+  --admin-create-user-config AllowAdminCreateUserOnly=true \
   --policies 'PasswordPolicy={MinimumLength=12}'
 
 # With per-group egress (tenant isolation + per-user egress policies):
@@ -51,12 +53,15 @@ aws cognito-idp create-user-pool \
 > Users without this attribute get the tenant default or global default policy.
 
 ```bash
+# AllowAdminCreateUserOnly=true disables self sign-up: only admins create users and set the
+# tenantId / egress_policy attributes.
 aws cognito-idp create-user-pool \
   --pool-name sandbox-users \
   --schema \
     Name=tenantId,AttributeDataType=String,Mutable=true \
     Name=egress_policy,AttributeDataType=String,Mutable=true \
   --auto-verified-attributes email \
+  --admin-create-user-config AllowAdminCreateUserOnly=true \
   --policies 'PasswordPolicy={MinimumLength=12,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=true}'
 ```
 
@@ -97,12 +102,20 @@ EGRESS_POLICY                    → global default (fallback)
 ### 2. Create an App Client
 
 ```bash
+# --write-attributes deliberately OMITS custom:tenantId and custom:egress_policy so a signed-in
+# user cannot change their own tenant/egress via UpdateUserAttributes. --read-attributes still
+# includes them so they appear in the issued JWT for the authorizer. Admins set them with the
+# admin-* APIs (e.g. admin-create-user / admin-update-user-attributes), which bypass these limits.
+# WARNING: if you omit --write-attributes entirely, the client defaults to writing ALL attributes,
+# which re-opens the tenant-forgery issue.
 aws cognito-idp create-user-pool-client \
   --user-pool-id <pool-id> \
   --client-name sandbox-client \
   --no-generate-secret \
   --explicit-auth-flows ALLOW_USER_SRP_AUTH ALLOW_REFRESH_TOKEN_AUTH \
-  --supported-identity-providers COGNITO
+  --supported-identity-providers COGNITO \
+  --read-attributes email custom:tenantId custom:egress_policy \
+  --write-attributes email
 ```
 
 ### 3. Replace the Lambda authorizer in ControlPlaneStack
@@ -183,6 +196,8 @@ The Lambda authorizer and Cognito JWT authorizer can coexist:
 
 - **Development/demo**: Lambda authorizer is fine. Zero setup, hardcoded tokens.
 - **Production with < 10 users**: Lambda authorizer still works. Add tokens manually.
-- **Production with user management needs**: Migrate to Cognito. You get: self-service
-  signup, password reset, MFA, social federation (Google, SAML), and zero per-request
-  Lambda cost.
+- **Production with user management needs**: Migrate to Cognito. You get: admin-managed users,
+  password reset, MFA, social federation (Google, SAML), and zero per-request Lambda cost.
+  Note: keep self sign-up **disabled** (see the security banner) so tenant assignment stays
+  administrator-controlled; if you enable self sign-up, users must not be able to set their own
+  `custom:tenantId` / `custom:egress_policy`.
