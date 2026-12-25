@@ -1,4 +1,15 @@
-<!-- kiro-classification: public -->
+> **⚠️ SECURITY — read this first.**
+> The control plane uses the `custom:tenantId` claim as the **tenant isolation boundary** (and
+> `custom:egress_policy` as the egress policy group). These claims must be set **only by
+> administrators**, never by end users. An earlier version of this guide created a user pool whose
+> `custom:tenantId` / `custom:egress_policy` attributes were **user-writable** and left **self
+> sign-up enabled** — letting any user (including a self-registered outsider) place themselves in
+> another tenant. If you deployed multi-tenant with a Cognito authorizer from an earlier version of
+> this guide, you are likely affected: restrict the app client's write attributes
+> (`--write-attributes email`), disable self sign-up (`AllowAdminCreateUserOnly=true`), and audit
+> users' `custom:tenantId` values. See this repository's Security Advisory. (Guide hardening and a
+> control-plane fix that resolves tenant from admin-controlled Cognito groups are in progress.)
+
 
 # Cognito Integration Guide
 
