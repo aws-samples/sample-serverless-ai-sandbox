@@ -332,6 +332,12 @@ In **multi-tenant** mode, a Lambda authorizer validates bearer tokens against `T
 > with a **Cognito JWT authorizer** — API Gateway validates JWTs natively (zero Lambda
 > overhead) and tenant ID comes from a JWT claim. See the
 > [Cognito Integration Guide](docs/cognito-auth.md) for step-by-step migration instructions.
+>
+> ⚠️ **Security:** the tenant boundary comes from the `custom:tenantId` claim, so it must be set
+> by administrators only. Follow the current [Cognito Integration Guide](docs/cognito-auth.md)
+> exactly — disable self sign-up and restrict the app client's write attributes. Pools created
+> from an earlier version of that guide allowed users to set their own `custom:tenantId` and place
+> themselves in another tenant; see the repository's Security Advisory.
 
 ### How tenant resolution works
 
