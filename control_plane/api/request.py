@@ -34,6 +34,7 @@ import base64
 import binascii
 import json
 import os
+import re
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -89,11 +90,60 @@ _DEFAULT_TENANT_FIELD: Final = "tenantId"
 #: Lambda authorizer, JWT claims) as a fallback.
 TENANT_CLAIM_PATH_VAR: Final = "TENANT_CLAIM_PATH"
 
+#: Prefixes of the admin-controlled Cognito groups that carry the Tenant and the egress policy
+#: group under a JWT (Cognito) authorizer. Cognito group membership is assigned only through the
+#: admin APIs — a user cannot self-assign a group, and `cognito:groups` is not a writable
+#: attribute — so a group claim is trustworthy even when a deployment has not restricted who may
+#: write the `custom:tenantId` attribute.
+TENANT_GROUP_PREFIX: Final = "tenant:"
+EGRESS_GROUP_PREFIX: Final = "egress:"
+
+#: Opt-in env flag to keep reading the raw `custom:tenantId` / `custom:egress_policy` JWT claims.
+#: Off by default: those attributes are user-writable unless the operator restricted the app
+#: client, so a self-set claim would otherwise place the caller in any Tenant. Set it only when the
+#: IdP stamps the claim from a trusted, admin-controlled source (e.g. a pre-token-generation Lambda).
+TRUST_JWT_CLAIM_VAR: Final = "TRUST_JWT_TENANT_CLAIM"
+
 
 def _mapping(source: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     """Return a nested mapping, or an empty one when it is absent or the wrong shape."""
     value = source.get(key)
     return value if isinstance(value, Mapping) else {}
+
+
+def _trust_jwt_claims() -> bool:
+    """Whether raw JWT tenant/egress claims may be trusted (opt-in; see :data:`TRUST_JWT_CLAIM_VAR`)."""
+    return os.environ.get(TRUST_JWT_CLAIM_VAR, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _cognito_groups(jwt_claims: Mapping[str, Any]) -> list[str]:
+    """The ``cognito:groups`` claim as a list. It arrives as a JSON array over a native JWT
+    authorizer and as a bracketed, space- or comma-separated string over some integrations; both
+    forms are read, and anything else yields no groups."""
+    raw = jwt_claims.get("cognito:groups")
+    if isinstance(raw, list):
+        return [str(group) for group in raw]
+    if isinstance(raw, str):
+        inner = raw.strip()
+        if inner.startswith("[") and inner.endswith("]"):
+            inner = inner[1:-1]
+        return [group for group in re.split(r"[,\s]+", inner) if group]
+    return []
+
+
+def _single_group_value(groups: list[str], prefix: str) -> str | None:
+    """The value of the one group bearing *prefix*, or ``None`` when zero or many do. Ambiguity
+    denies rather than silently choosing a Tenant."""
+    values = [
+        group[len(prefix) :]
+        for group in groups
+        if group.startswith(prefix) and len(group) > len(prefix)
+    ]
+    return values[0] if len(values) == 1 else None
 
 
 def verified_caller_identity(event: Mapping[str, Any]) -> VerifiedCallerIdentity:
@@ -145,14 +195,21 @@ def verified_caller_identity(event: Mapping[str, Any]) -> VerifiedCallerIdentity
         if isinstance(lambda_value, str) and lambda_value:
             tenant_id = lambda_value
 
-    # 3. JWT claims (Cognito puts custom attributes as custom:tenantId).
+    # 3. JWT (Cognito) authorizer. The Tenant comes from an admin-controlled `tenant:<id>` group,
+    #    which a user cannot self-assign. The raw `custom:tenantId` claim is user-writable unless the
+    #    app client forbids it (see docs/cognito-auth.md), so it is trusted only under the opt-in
+    #    TRUST_JWT_TENANT_CLAIM flag — otherwise a self-set claim could place the caller in any Tenant.
     if not tenant_id:
         jwt_claims = _mapping(_mapping(authorizer, "jwt"), "claims")
-        jwt_value = jwt_claims.get("custom:tenantId") or jwt_claims.get(
-            _DEFAULT_TENANT_FIELD
+        tenant_id = _single_group_value(
+            _cognito_groups(jwt_claims), TENANT_GROUP_PREFIX
         )
-        if isinstance(jwt_value, str) and jwt_value:
-            tenant_id = jwt_value
+        if not tenant_id and _trust_jwt_claims():
+            jwt_value = jwt_claims.get("custom:tenantId") or jwt_claims.get(
+                _DEFAULT_TENANT_FIELD
+            )
+            if isinstance(jwt_value, str) and jwt_value:
+                tenant_id = jwt_value
 
     # 4. Configurable path from environment.
     custom_path = os.environ.get(TENANT_CLAIM_PATH_VAR)
@@ -196,8 +253,6 @@ def principal_for(event: Mapping[str, Any]) -> AuthenticatedPrincipal:
         raise UnauthenticatedRequest(str(exc)) from exc
 
 
-
-
 def extract_policy_group(event: Mapping[str, Any]) -> str:
     """Extract policyGroup from the authorizer context, if present."""
     request_context = _mapping(event, REQUEST_CONTEXT_KEY)
@@ -210,10 +265,17 @@ def extract_policy_group(event: Mapping[str, Any]) -> str:
     if isinstance(flat_pg, str) and flat_pg:
         return flat_pg
     jwt_claims = _mapping(_mapping(authorizer, "jwt"), "claims")
-    jwt_pg = jwt_claims.get("custom:egress_policy")
-    if isinstance(jwt_pg, str) and jwt_pg:
-        return jwt_pg
+    # Egress group from an admin-controlled `egress:<group>` Cognito group; the user-writable
+    # `custom:egress_policy` claim is honoured only under the opt-in TRUST_JWT_TENANT_CLAIM flag.
+    group_pg = _single_group_value(_cognito_groups(jwt_claims), EGRESS_GROUP_PREFIX)
+    if group_pg:
+        return group_pg
+    if _trust_jwt_claims():
+        jwt_pg = jwt_claims.get("custom:egress_policy")
+        if isinstance(jwt_pg, str) and jwt_pg:
+            return jwt_pg
     return ""
+
 
 def request_method_and_path(event: Mapping[str, Any]) -> tuple[str, str]:
     """Return the HTTP method and raw path of a payload-format-2.0 invocation.

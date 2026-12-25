@@ -65,30 +65,44 @@ aws cognito-idp create-user-pool \
   --policies 'PasswordPolicy={MinimumLength=12,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=true}'
 ```
 
-When creating users, set both attributes:
+Assign each user's tenant and egress group through **admin-controlled Cognito groups**. A user
+cannot self-assign a group, so this is what the control plane trusts by default. Create the groups
+once, create the user, then add the user to a `tenant:<id>` group (and optionally an
+`egress:<group>` group):
 
 ```bash
-aws cognito-idp admin-create-user \
-  --user-pool-id <pool-id> \
-  --username developer@example.com \
-  --user-attributes \
-    Name=custom:tenantId,Value=acme-corp \
-    Name=custom:egress_policy,Value=developer
+# Groups (create once per tenant / per egress policy)
+aws cognito-idp create-group --user-pool-id <pool-id> --group-name tenant:acme-corp
+aws cognito-idp create-group --user-pool-id <pool-id> --group-name egress:developer
+
+# User, then membership
+aws cognito-idp admin-create-user --user-pool-id <pool-id> --username developer@example.com
+aws cognito-idp admin-add-user-to-group --user-pool-id <pool-id> \
+  --username developer@example.com --group-name tenant:acme-corp
+aws cognito-idp admin-add-user-to-group --user-pool-id <pool-id> \
+  --username developer@example.com --group-name egress:developer
 ```
 
-The API handler reads `custom:egress_policy` from the JWT claims automatically.
-Sessions for this user will use the `developer` egress policy (e.g., PyPI + GitHub).
-Users without `custom:egress_policy` get the tenant default or global default.
+The control plane reads the tenant from the single `tenant:<id>` group and the egress policy from
+the single `egress:<group>` group (the `cognito:groups` claim). A user in two `tenant:` groups is
+refused rather than placed in either. A user with no `egress:` group gets the tenant default or
+global default policy.
+
+> The `custom:tenantId` / `custom:egress_policy` **attributes are ignored by default** — reading a
+> user-settable claim as the tenant boundary was the cause of the tenant-isolation advisory. To
+> trust those claims anyway (only if your IdP stamps them from a trusted, admin-only source such as
+> a Cognito pre-token-generation Lambda), set the control plane env var `TRUST_JWT_TENANT_CLAIM=true`.
 
 ### Policy resolution chain
 
 For every session, the API handler resolves the egress policy group:
 
 ```
-1. JWT claim custom:egress_policy (Cognito)     → e.g., "developer"
+1. Cognito group egress:<group> (JWT)            → e.g., "developer"
    OR Lambda authorizer context policyGroup      → e.g., "developer"
    OR IAM tag SandboxEgressPolicy (SigV4)        → e.g., "developer"
 2. If none → "default"
+   (the custom:egress_policy claim is read only when TRUST_JWT_TENANT_CLAIM=true)
 ```
 
 The proxy then applies the matching policy:
@@ -140,28 +154,16 @@ api.add_routes(
 )
 ```
 
-### 4. Update tenant resolution
+### 4. Tenant resolution (no code change needed)
 
-In `control_plane/tenancy.py`, update `tenant_of()` to read the tenant ID from
-JWT claims instead of the Lambda authorizer context:
+You do **not** edit `tenant_of()`. Under a JWT authorizer the control plane already resolves the
+tenant from the admin-controlled `tenant:<id>` Cognito group (the `cognito:groups` claim) — create
+the group and add users to it as shown in step 1. A user-settable `custom:tenantId` claim is
+deliberately **not** trusted by default; that was the cause of the tenant-isolation advisory.
 
-```python
-def tenant_of(event: dict) -> str:
-    """Extract tenantId from the authenticated request."""
-    # JWT authorizer: claims are in requestContext.authorizer.jwt.claims
-    jwt_claims = (
-        event.get("requestContext", {})
-        .get("authorizer", {})
-        .get("jwt", {})
-        .get("claims", {})
-    )
-    if jwt_claims:
-        return jwt_claims.get("custom:tenantId", jwt_claims.get("sub", "operator"))
-
-    # Lambda authorizer fallback (development)
-    lambda_ctx = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
-    return lambda_ctx.get("tenantId", "operator")
-```
+Opt back into reading the raw claim only if your identity provider stamps `custom:tenantId` from a
+trusted, admin-only source (e.g. a Cognito pre-token-generation Lambda), by setting the control
+plane environment variable `TRUST_JWT_TENANT_CLAIM=true`.
 
 ### 5. Update SDK auth
 
@@ -175,6 +177,7 @@ client = SandboxClient(api_url="...", token="demo-token-tenant-a")
 
 # After: Cognito JWT (use boto3 cognito-idp or any OIDC library)
 import boto3
+
 cognito = boto3.client("cognito-idp")
 auth = cognito.initiate_auth(
     ClientId="<app-client-id>",
